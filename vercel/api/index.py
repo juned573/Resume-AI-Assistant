@@ -100,13 +100,31 @@ class EvaluateRequest(BaseModel):
 # ---------------- Routes ---------------- #
 
 @app.get("/api/health")
-def health():
-    return {
+def health(deep: bool = False):
+    info = {
         "ok": True,
         "llm": gemini.current_model(),
         "embedding_model": gemini.EMBED_MODEL,
         "api_key_set": bool(os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")),
     }
+    if not deep:
+        return info
+
+    # /api/health?deep=1 — check that Gemini actually answers, and how fast.
+    start = time.time()
+    try:
+        info["picked_flash_model"] = gemini.pick_flash_model()
+        info["list_models_seconds"] = round(time.time() - start, 2)
+    except Exception as e:
+        info["list_models_error"] = str(e)[:300]
+    start = time.time()
+    try:
+        info["test_reply"] = gemini.generate("Reply with the single word: pong")[:50]
+        info["llm"] = gemini.current_model()
+    except Exception as e:
+        info["generate_error"] = str(e)[:500]
+    info["generate_seconds"] = round(time.time() - start, 2)
+    return info
 
 
 @app.post("/api/process")

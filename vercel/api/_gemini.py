@@ -25,7 +25,11 @@ def client() -> genai.Client:
         api_key = os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")
         if not api_key:
             raise GeminiError("GOOGLE_API_KEY is not set on the server.")
-        _client = genai.Client(api_key=api_key)
+        # Fail with a readable error well before Vercel's 60 s function limit.
+        _client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(timeout=40_000),  # milliseconds
+        )
     return _client
 
 
