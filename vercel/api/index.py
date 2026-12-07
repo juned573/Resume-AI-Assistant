@@ -103,7 +103,7 @@ class EvaluateRequest(BaseModel):
 def health():
     return {
         "ok": True,
-        "llm": gemini.LLM_MODEL,
+        "llm": gemini.current_model(),
         "embedding_model": gemini.EMBED_MODEL,
         "api_key_set": bool(os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")),
     }
@@ -140,7 +140,7 @@ async def process(file: UploadFile = File(...)):
             "Chunks": len(chunks),
             "Embedding": gemini.EMBED_MODEL,
             "Vector search": "Cosine (NumPy)",
-            "LLM": gemini.LLM_MODEL,
+            "LLM": gemini.current_model(),
         },
     }
 

@@ -1,6 +1,7 @@
 """Gemini calls: embeddings (replaces MiniLM + FAISS) and text generation."""
 
 import os
+import re
 
 import numpy as np
 from google import genai
@@ -54,13 +55,60 @@ def embed(texts: list[str], task_type: str) -> np.ndarray:
     return arr / norms
 
 
+_resolved_model = None
+_SKIP_WORDS = ("lite", "image", "tts", "audio", "live", "embedding", "thinking", "exp")
+
+
+def _version_key(name: str):
+    nums = re.findall(r"\d+(?:\.\d+)?", name)
+    return [float(n) for n in nums]
+
+
+def pick_flash_model() -> str | None:
+    """Ask the API which models this key can use and pick the newest stable Flash."""
+    candidates = []
+    for m in client().models.list():
+        name = (m.name or "").removeprefix("models/")
+        actions = getattr(m, "supported_actions", None) or []
+        if "flash" not in name or "generateContent" not in actions:
+            continue
+        if any(w in name for w in _SKIP_WORDS):
+            continue
+        candidates.append(name)
+    if not candidates:
+        return None
+    # Prefer stable over preview, then the highest version number.
+    candidates.sort(key=lambda n: ("preview" not in n, _version_key(n)), reverse=True)
+    return candidates[0]
+
+
+def current_model() -> str:
+    return _resolved_model or LLM_MODEL
+
+
+def _call(model: str, prompt: str, temperature: float):
+    return client().models.generate_content(
+        model=model,
+        contents=prompt,
+        config=types.GenerateContentConfig(temperature=temperature),
+    )
+
+
 def generate(prompt: str, temperature: float = 0.3) -> str:
+    global _resolved_model
     try:
-        response = client().models.generate_content(
-            model=LLM_MODEL,
-            contents=prompt,
-            config=types.GenerateContentConfig(temperature=temperature),
-        )
+        try:
+            response = _call(current_model(), prompt, temperature)
+        except Exception as e:
+            # The configured model name was retired or isn't available to this
+            # key: find a Flash model that is, remember it, and retry once.
+            if "NOT_FOUND" not in str(e) and "404" not in str(e):
+                raise
+            fallback = pick_flash_model()
+            if not fallback or fallback == current_model():
+                raise
+            _resolved_model = fallback
+            response = _call(fallback, prompt, temperature)
     except GeminiError:
         raise
     except Exception as e:
