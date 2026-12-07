@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Resume AI Assistant</title>
+  <meta name="description" content="Upload a resume, ask questions about it with RAG, match it to a job description and practise interview questions. Built with FastAPI and Google Gemini.">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🤖</text></svg>">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="https://cdn.jsdelivr.net/npm/marked@12/marked.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js"></script>
+  <script defer src="/app.js"></script>
+</head>
+<body>
+<div class="layout">
+
+  <!-- ---------------- Sidebar ---------------- -->
+  <aside class="sidebar">
+    <div class="logo-area">
+      <h2>🤖 Resume AI</h2>
+      <p>Assistant</p>
+    </div>
+
+    <section class="side-block">
+      <h3>📄 Resume</h3>
+      <div id="side-resume" class="note info">No resume uploaded</div>
+    </section>
+
+    <section class="side-block">
+      <h3>📊 Resume Statistics</h3>
+      <dl id="side-stats" class="stats"><div class="note info">Upload a resume</div></dl>
+    </section>
+
+    <section class="side-block">
+      <h3>⚙ AI Stack</h3>
+      <ul class="stack">
+        <li>🤖 Google Gemini Flash</li>
+        <li>🔍 Gemini embeddings</li>
+        <li>🗄 Cosine vector search</li>
+        <li>⚡ FastAPI on Vercel</li>
+      </ul>
+    </section>
+
+    <div class="developer-card">
+      <h4>👨‍💻 Built by</h4>
+      <h3>Md Juned Eqbal</h3>
+      <p>AI Engineer | Backend Developer</p>
+      <a href="https://github.com/juned573" target="_blank" rel="noopener">GitHub</a>
+    </div>
+
+    <button id="clear-btn" class="btn secondary" type="button">🗑 Clear All</button>
+  </aside>
+
+  <!-- ---------------- Main ---------------- -->
+  <main class="main">
+    <header class="hero">
+      <h1>🤖 Resume AI Assistant</h1>
+      <p>Upload your resume and ask AI anything about it.</p>
+    </header>
+
+    <!-- Upload -->
+    <section class="card">
+      <h2>📄 Upload Resume</h2>
+      <p class="muted">Upload your resume in PDF format (max 4 MB).</p>
+      <label id="dropzone" class="dropzone">
+        <input id="file-input" type="file" accept="application/pdf,.pdf" hidden>
+        <span class="drop-icon">⬆️</span>
+        <span id="drop-label">Drag &amp; drop a PDF here, or <u>browse</u></span>
+      </label>
+      <div id="upload-status"></div>
+    </section>
+
+    <!-- Ask AI -->
+    <section class="card">
+      <h2>💬 Ask AI</h2>
+      <form id="ask-form" class="row">
+        <input id="question" type="text" placeholder="Ask anything about this resume..." autocomplete="off">
+        <button class="btn" type="submit">🚀 Ask AI</button>
+      </form>
+      <div class="chips">
+        <button type="button" class="chip" data-q="Summarise this candidate in 3 lines.">Summarise</button>
+        <button type="button" class="chip" data-q="What projects has the candidate built?">Projects</button>
+        <button type="button" class="chip" data-q="What are the candidate's strongest technical skills?">Top skills</button>
+        <button type="button" class="chip" data-q="What is the candidate's education?">Education</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>✨ AI Response</h2>
+      <div id="answer"><div class="note info">Upload a resume and ask a question to begin.</div></div>
+      <details id="context-box" class="hidden">
+        <summary>📚 Retrieved Context</summary>
+        <pre id="context"></pre>
+      </details>
+      <div id="history-wrap" class="hidden">
+        <h3>💬 Chat History</h3>
+        <div id="history"></div>
+      </div>
+    </section>
+
+    <!-- Insights + preview -->
+    <section id="insights" class="card hidden">
+      <h2>📊 Resume Insights</h2>
+      <div class="metrics" id="metrics"></div>
+      <h3>🛠 Detected Skills</h3>
+      <div id="skills" class="tags"></div>
+    </section>
+
+    <section id="preview" class="card hidden">
+      <h2>📄 Resume Preview</h2>
+      <iframe id="pdf-frame" title="Resume preview"></iframe>
+    </section>
+
+    <!-- Match -->
+    <section class="card">
+      <h2>🎯 Resume Match Score</h2>
+      <label for="jd" class="muted">Paste the Job Description</label>
+      <textarea id="jd" rows="7" placeholder="Paste the job description here..."></textarea>
+      <button id="match-btn" class="btn wide" type="button">📊 Analyze Match</button>
+      <div id="match-result"></div>
+    </section>
+
+    <!-- Interview -->
+    <section class="card">
+      <h2>🎤 AI Interview Preparation</h2>
+      <p class="muted">Uses your resume and the job description above.</p>
+      <button id="questions-btn" class="btn wide" type="button">Generate Interview Questions</button>
+      <ol id="questions" class="questions"></ol>
+    </section>
+
+    <section class="card">
+      <h2>✍️ Answer the Selected Question</h2>
+      <div id="selected-question" class="note info">Generate questions above, then click one to answer it — or type your own question here.</div>
+      <input id="custom-question" type="text" placeholder="Interview question" class="hidden">
+      <textarea id="user-answer" rows="7" placeholder="Your answer..."></textarea>
+      <button id="evaluate-btn" class="btn wide" type="button">Evaluate Answer</button>
+      <div id="evaluation"></div>
+    </section>
+
+    <footer class="footer">
+      Built with FastAPI · Google Gemini · deployed on Vercel ·
+      <a href="https://github.com/juned573/Resume-AI-Assistant" target="_blank" rel="noopener">Source</a>
+    </footer>
+  </main>
+</div>
+
+<div id="toast" class="toast hidden" role="status"></div>
+</body>
+</html>
