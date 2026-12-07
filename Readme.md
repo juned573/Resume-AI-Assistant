@@ -4,6 +4,12 @@ An AI-powered Resume Analysis and Interview Preparation platform built using **S
 
 The application enables users to upload a resume, ask questions about it using Retrieval-Augmented Generation (RAG), analyze resume quality, compare resumes with job descriptions, generate interview questions, and evaluate interview answers.
 
+## 🌐 Live Demo
+
+### 👉 [**vercel-resume-analysis.vercel.app**](https://vercel-resume-analysis.vercel.app)
+
+Deployed on **Vercel** (FastAPI + HTML/JS), so it's always on. The Vercel version lives in [`vercel/`](vercel/); see [vercel/README.md](vercel/README.md) for how it differs from the Streamlit app.
+
 ---
 
 ## 🚀 Features
@@ -119,6 +125,7 @@ Evaluates candidate responses by providing:
 - Scikit-learn
 
 ## Deployment
+- Vercel (live demo, FastAPI serverless + static frontend)
 - Docker
 - Docker Compose
 
@@ -146,6 +153,12 @@ Resume-AI-Assistant
 │   └── style.css
 │
 ├── uploaded_resumes
+│
+├── vercel                  # Live Vercel version (FastAPI + HTML/JS)
+│   ├── api                 # index.py (API), _gemini.py, _resume.py
+│   ├── public              # index.html, app.js, style.css
+│   ├── requirements.txt
+│   └── vercel.json
 │
 ├── app.py
 ├── requirements.txt
