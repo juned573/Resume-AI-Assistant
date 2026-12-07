@@ -8,6 +8,7 @@ and the browser sends them back with each question.
 import os
 import sys
 import time
+from urllib.parse import parse_qsl, urlencode
 
 import numpy as np
 from fastapi import FastAPI, File, HTTPException, UploadFile
@@ -28,9 +29,11 @@ app = FastAPI(title="Resume AI Assistant", docs_url="/api/docs", openapi_url="/a
 class NormalizePath:
     """Make every request path look like /api/<route>, however it arrives.
 
-    Depending on the setup, Vercel can hand the app the path with or without
-    the /api prefix, or move part of it into the ASGI root_path. Routes here
-    are all defined under /api, so rebuild the full path and clear root_path.
+    On Vercel, vercel.json rewrites /api/<route> to /api/index?__path=<route>,
+    and the function sees the rewritten path, so the original route is taken
+    from __path. Otherwise the path may arrive with or without the /api
+    prefix, or split into the ASGI root_path. Routes here are all defined
+    under /api, so rebuild the full path and clear root_path.
     """
 
     def __init__(self, inner):
@@ -39,6 +42,12 @@ class NormalizePath:
     async def __call__(self, scope, receive, send):
         if scope["type"] in ("http", "websocket"):
             path = scope.get("path") or "/"
+            params = parse_qsl(scope.get("query_string", b"").decode(), keep_blank_values=True)
+            original = [v for k, v in params if k == "__path"]
+            if original:
+                path = "/api/" + original[0].lstrip("/")
+                rest = urlencode([(k, v) for k, v in params if k != "__path"])
+                scope = dict(scope, query_string=rest.encode())
             root = (scope.get("root_path") or "").rstrip("/")
             already_full = path == "/api" or path.startswith("/api/")
             if root and not already_full and not path.startswith(root + "/"):
