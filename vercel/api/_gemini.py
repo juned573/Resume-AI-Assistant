@@ -2,6 +2,7 @@
 
 import os
 import re
+import time
 
 import numpy as np
 from google import genai
@@ -25,10 +26,17 @@ def client() -> genai.Client:
         api_key = os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")
         if not api_key:
             raise GeminiError("GOOGLE_API_KEY is not set on the server.")
-        # Fail with a readable error well before Vercel's 60 s function limit.
+        # Keep every call well inside Vercel's 60 s function limit: short
+        # timeout and 2 quick attempts (the SDK default is 5 with backoff up
+        # to 60 s). A busy model is skipped in generate() instead.
         _client = genai.Client(
             api_key=api_key,
-            http_options=types.HttpOptions(timeout=40_000),  # milliseconds
+            http_options=types.HttpOptions(
+                timeout=20_000,  # milliseconds
+                retry_options=types.HttpRetryOptions(
+                    attempts=2, initial_delay=1.0, max_delay=2.0
+                ),
+            ),
         )
     return _client
 
@@ -68,22 +76,35 @@ def _version_key(name: str):
     return [float(n) for n in nums]
 
 
+_flash_models_cache = None
+
+# Errors that mean "try another model": retired/unknown name, overloaded, rate-limited.
+_SKIPPABLE = ("NOT_FOUND", "404", "UNAVAILABLE", "503", "RESOURCE_EXHAUSTED", "429",
+              "DEADLINE_EXCEEDED", "504", "timed out", "Timeout")
+TIME_BUDGET = 45  # seconds of model attempts per request (Vercel limit is 60)
+
+
+def flash_models() -> list[str]:
+    """Flash models this key can use: stable before preview, newest first."""
+    global _flash_models_cache
+    if _flash_models_cache is None:
+        candidates = []
+        for m in client().models.list():
+            name = (m.name or "").removeprefix("models/")
+            actions = getattr(m, "supported_actions", None) or []
+            if "flash" not in name or "generateContent" not in actions:
+                continue
+            if any(w in name for w in _SKIP_WORDS):
+                continue
+            candidates.append(name)
+        candidates.sort(key=lambda n: ("preview" not in n, _version_key(n)), reverse=True)
+        _flash_models_cache = candidates
+    return _flash_models_cache
+
+
 def pick_flash_model() -> str | None:
-    """Ask the API which models this key can use and pick the newest stable Flash."""
-    candidates = []
-    for m in client().models.list():
-        name = (m.name or "").removeprefix("models/")
-        actions = getattr(m, "supported_actions", None) or []
-        if "flash" not in name or "generateContent" not in actions:
-            continue
-        if any(w in name for w in _SKIP_WORDS):
-            continue
-        candidates.append(name)
-    if not candidates:
-        return None
-    # Prefer stable over preview, then the highest version number.
-    candidates.sort(key=lambda n: ("preview" not in n, _version_key(n)), reverse=True)
-    return candidates[0]
+    models = flash_models()
+    return models[0] if models else None
 
 
 def current_model() -> str:
@@ -99,25 +120,41 @@ def _call(model: str, prompt: str, temperature: float):
 
 
 def generate(prompt: str, temperature: float = 0.3) -> str:
+    """Generate text, moving on to another Flash model if one is unavailable.
+
+    The model that works is remembered for later requests on this instance.
+    """
     global _resolved_model
-    try:
+    start = time.time()
+    tried, last_error = [], None
+    queue = [current_model()]
+    listed = False
+
+    while queue:
+        model = queue.pop(0)
+        if model in tried:
+            continue
+        if tried and time.time() - start > TIME_BUDGET:
+            break
+        tried.append(model)
         try:
-            response = _call(current_model(), prompt, temperature)
+            response = _call(model, prompt, temperature)
+            _resolved_model = model
+            return (response.text or "").strip()
         except Exception as e:
-            # The configured model name was retired or isn't available to this
-            # key: find a Flash model that is, remember it, and retry once.
-            if "NOT_FOUND" not in str(e) and "404" not in str(e):
-                raise
-            fallback = pick_flash_model()
-            if not fallback or fallback == current_model():
-                raise
-            _resolved_model = fallback
-            response = _call(fallback, prompt, temperature)
-    except GeminiError:
-        raise
-    except Exception as e:
-        raise GeminiError(f"Gemini request failed: {e}") from e
-    return (response.text or "").strip()
+            last_error = e
+            if not any(s in str(e) for s in _SKIPPABLE):
+                break
+            if not listed:
+                listed = True
+                try:
+                    queue.extend(m for m in flash_models() if m not in tried)
+                except Exception:
+                    pass
+
+    raise GeminiError(
+        f"Gemini request failed (tried {', '.join(tried)}): {last_error}"
+    ) from last_error
 
 
 # ---------------- Prompts (same wording as the Streamlit app) ---------------- #

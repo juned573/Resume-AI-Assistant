@@ -113,7 +113,7 @@ def health(deep: bool = False):
     # /api/health?deep=1 — check that Gemini actually answers, and how fast.
     start = time.time()
     try:
-        info["picked_flash_model"] = gemini.pick_flash_model()
+        info["flash_models"] = gemini.flash_models()
         info["list_models_seconds"] = round(time.time() - start, 2)
     except Exception as e:
         info["list_models_error"] = str(e)[:300]
