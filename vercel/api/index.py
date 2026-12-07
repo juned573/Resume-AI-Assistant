@@ -25,6 +25,43 @@ TOP_K = 5
 app = FastAPI(title="Resume AI Assistant", docs_url="/api/docs", openapi_url="/api/openapi.json")
 
 
+class NormalizePath:
+    """Make every request path look like /api/<route>, however it arrives.
+
+    Depending on the setup, Vercel can hand the app the path with or without
+    the /api prefix, or move part of it into the ASGI root_path. Routes here
+    are all defined under /api, so rebuild the full path and clear root_path.
+    """
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] in ("http", "websocket"):
+            path = scope.get("path") or "/"
+            root = (scope.get("root_path") or "").rstrip("/")
+            already_full = path == "/api" or path.startswith("/api/")
+            if root and not already_full and not path.startswith(root + "/"):
+                path = root + path
+            if path != "/api" and not path.startswith("/api/"):
+                path = "/api" + path
+            scope = dict(scope, path=path, raw_path=path.encode(), root_path="")
+        await self.inner(scope, receive, send)
+
+
+app.add_middleware(NormalizePath)
+
+
+@app.exception_handler(404)
+async def not_found(request, exc):
+    from fastapi.responses import JSONResponse
+
+    return JSONResponse(
+        {"detail": getattr(exc, "detail", "Not Found"), "path": request.url.path},
+        status_code=404,
+    )
+
+
 def gemini_call(fn, *args, **kwargs):
     try:
         return fn(*args, **kwargs)
