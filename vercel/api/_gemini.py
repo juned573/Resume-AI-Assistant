@@ -72,8 +72,10 @@ _resolved_model = None
 _dead_models = set()  # names that returned 404 on this instance
 _SKIP_WORDS = ("lite", "image", "tts", "audio", "live", "embedding", "thinking", "exp")
 _flash_models_cache = None
+_cooldown = {}       # model -> time until which it's out of quota
+QUOTA_COOLDOWN = 60  # seconds
 
-STAGGER = 5       # seconds to wait on a model before also asking the next one
+STAGGER = 8       # seconds to wait on a model before also asking the next one
 TIME_BUDGET = 48  # seconds for the whole race (Vercel's limit is 60)
 _GEN_HTTP = types.HttpOptions(
     timeout=TIME_BUDGET * 1000,
@@ -122,20 +124,49 @@ def _candidates() -> list[str]:
         order += flash_models()
     except Exception:
         pass
-    seen, result = set(), []
+    seen, ready, cooling = set(), [], []
+    now = time.time()
     for m in order:
-        if m not in seen and m not in _dead_models:
-            seen.add(m)
-            result.append(m)
-    return result
+        if m in seen or m in _dead_models:
+            continue
+        seen.add(m)
+        (cooling if _cooldown.get(m, 0) > now else ready).append(m)
+    # Models that just hit their quota go last, not never.
+    return ready + cooling
+
+
+def _thinking_for(model: str):
+    """Keep "thinking" low: these are short tasks and full thinking is slow.
+
+    Gemini 3+ takes a thinking level; 2.5 takes a token budget (0 = off).
+    """
+    version = (_version_key(model) or [0])[0]
+    if version >= 3:
+        return types.ThinkingConfig(thinking_level="low")
+    if version >= 2.5:
+        return types.ThinkingConfig(thinking_budget=0)
+    return None
+
+
+_no_thinking_config = set()  # models that rejected a thinking setting
 
 
 def _call(model: str, prompt: str, temperature: float):
-    return client().models.generate_content(
-        model=model,
-        contents=prompt,
-        config=types.GenerateContentConfig(temperature=temperature, http_options=_GEN_HTTP),
-    )
+    thinking = None if model in _no_thinking_config else _thinking_for(model)
+    try:
+        return client().models.generate_content(
+            model=model,
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                temperature=temperature, http_options=_GEN_HTTP, thinking_config=thinking
+            ),
+        )
+    except Exception as e:
+        if thinking is None or "INVALID_ARGUMENT" not in str(e):
+            raise
+        # This model doesn't accept that thinking setting: use its default.
+        _no_thinking_config.add(model)
+        return _call(model, prompt, temperature)
 
 
 def generate(prompt: str, temperature: float = 0.3) -> str:
@@ -178,14 +209,24 @@ def generate(prompt: str, temperature: float = 0.3) -> str:
                     _resolved_model = model
                     return text
                 except Exception as e:
-                    if "NOT_FOUND" in str(e) or "404" in str(e):
+                    msg = str(e)
+                    errors.append(f"{model}: {msg[:160]}")
+                    if "NOT_FOUND" in msg or "404" in msg:
                         _dead_models.add(model)
-                    errors.append(f"{model}: {str(e)[:160]}")
+                    elif "RESOURCE_EXHAUSTED" in msg or "429" in msg:
+                        _cooldown[model] = time.time() + QUOTA_COOLDOWN
+                    elif "API_KEY" in msg or "PERMISSION_DENIED" in msg:
+                        raise GeminiError(f"Gemini rejected the API key: {msg[:200]}")
                     launch_next()
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
 
     detail = "; ".join(errors) if errors else "no model answered in time"
+    if errors and all("RESOURCE_EXHAUSTED" in e or "429" in e for e in errors):
+        raise GeminiError(
+            "The Gemini free-tier request limit has been reached. "
+            f"Please wait a minute and try again. ({detail})"
+        )
     raise GeminiError(f"Gemini is busy right now, please try again in a minute. ({detail})")
 
 

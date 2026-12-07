@@ -103,6 +103,7 @@ class EvaluateRequest(BaseModel):
 def health(deep: bool = False):
     info = {
         "ok": True,
+        "build": "2026-12-07c",
         "llm": gemini.current_model(),
         "embedding_model": gemini.EMBED_MODEL,
         "api_key_set": bool(os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")),
