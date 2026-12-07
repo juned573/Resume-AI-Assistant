@@ -3,12 +3,13 @@
 import os
 import re
 import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 import numpy as np
 from google import genai
 from google.genai import types
 
-LLM_MODEL = os.getenv("GEMINI_MODEL", "gemini-flash-latest")
+LLM_MODEL = os.getenv("GEMINI_MODEL", "")  # empty: pick automatically
 EMBED_MODEL = os.getenv("GEMINI_EMBED_MODEL", "gemini-embedding-001")
 EMBED_DIM = 768
 EMBED_BATCH = 100  # max texts per batch embedding request
@@ -68,20 +69,20 @@ def embed(texts: list[str], task_type: str) -> np.ndarray:
 
 
 _resolved_model = None
+_dead_models = set()  # names that returned 404 on this instance
 _SKIP_WORDS = ("lite", "image", "tts", "audio", "live", "embedding", "thinking", "exp")
+_flash_models_cache = None
+
+STAGGER = 5       # seconds to wait on a model before also asking the next one
+TIME_BUDGET = 48  # seconds for the whole race (Vercel's limit is 60)
+_GEN_HTTP = types.HttpOptions(
+    timeout=TIME_BUDGET * 1000,
+    retry_options=types.HttpRetryOptions(attempts=1),  # we race models instead
+)
 
 
 def _version_key(name: str):
-    nums = re.findall(r"\d+(?:\.\d+)?", name)
-    return [float(n) for n in nums]
-
-
-_flash_models_cache = None
-
-# Errors that mean "try another model": retired/unknown name, overloaded, rate-limited.
-_SKIPPABLE = ("NOT_FOUND", "404", "UNAVAILABLE", "503", "RESOURCE_EXHAUSTED", "429",
-              "DEADLINE_EXCEEDED", "504", "timed out", "Timeout")
-TIME_BUDGET = 45  # seconds of model attempts per request (Vercel limit is 60)
+    return [float(n) for n in re.findall(r"\d+(?:\.\d+)?", name)]
 
 
 def flash_models() -> list[str]:
@@ -108,53 +109,84 @@ def pick_flash_model() -> str | None:
 
 
 def current_model() -> str:
-    return _resolved_model or LLM_MODEL
+    return _resolved_model or LLM_MODEL or "auto"
+
+
+def _candidates() -> list[str]:
+    order = []
+    if _resolved_model:
+        order.append(_resolved_model)
+    if LLM_MODEL:
+        order.append(LLM_MODEL)
+    try:
+        order += flash_models()
+    except Exception:
+        pass
+    seen, result = set(), []
+    for m in order:
+        if m not in seen and m not in _dead_models:
+            seen.add(m)
+            result.append(m)
+    return result
 
 
 def _call(model: str, prompt: str, temperature: float):
     return client().models.generate_content(
         model=model,
         contents=prompt,
-        config=types.GenerateContentConfig(temperature=temperature),
+        config=types.GenerateContentConfig(temperature=temperature, http_options=_GEN_HTTP),
     )
 
 
 def generate(prompt: str, temperature: float = 0.3) -> str:
-    """Generate text, moving on to another Flash model if one is unavailable.
+    """Generate text with a staggered race across Flash models.
 
-    The model that works is remembered for later requests on this instance.
+    Ask the first model; if it hasn't answered within STAGGER seconds (or it
+    fails), also ask the next one, and so on. The first good answer wins and
+    that model goes first next time. Overloaded models answer 503 slowly, so
+    trying them one after another would blow through Vercel's time limit.
     """
     global _resolved_model
+    queue = _candidates()
+    if not queue:
+        raise GeminiError("No Gemini Flash model is available for this API key.")
+
     start = time.time()
-    tried, last_error = [], None
-    queue = [current_model()]
-    listed = False
+    pool = ThreadPoolExecutor(max_workers=len(queue))
+    running, errors = {}, []
 
-    while queue:
-        model = queue.pop(0)
-        if model in tried:
-            continue
-        if tried and time.time() - start > TIME_BUDGET:
-            break
-        tried.append(model)
-        try:
-            response = _call(model, prompt, temperature)
-            _resolved_model = model
-            return (response.text or "").strip()
-        except Exception as e:
-            last_error = e
-            if not any(s in str(e) for s in _SKIPPABLE):
+    def launch_next():
+        if queue:
+            model = queue.pop(0)
+            running[pool.submit(_call, model, prompt, temperature)] = model
+
+    try:
+        launch_next()
+        while running:
+            remaining = TIME_BUDGET - (time.time() - start)
+            if remaining <= 0:
                 break
-            if not listed:
-                listed = True
+            done, _ = wait(list(running), timeout=min(STAGGER, remaining),
+                           return_when=FIRST_COMPLETED)
+            if not done:
+                launch_next()  # slow: let another model have a go too
+                continue
+            for fut in done:
+                model = running.pop(fut)
                 try:
-                    queue.extend(m for m in flash_models() if m not in tried)
-                except Exception:
-                    pass
+                    text = (fut.result().text or "").strip()
+                    _resolved_model = model
+                    return text
+                except Exception as e:
+                    if "NOT_FOUND" in str(e) or "404" in str(e):
+                        _dead_models.add(model)
+                    errors.append(f"{model}: {str(e)[:160]}")
+                    launch_next()
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
-    raise GeminiError(
-        f"Gemini request failed (tried {', '.join(tried)}): {last_error}"
-    ) from last_error
+    detail = "; ".join(errors) if errors else "no model answered in time"
+    raise GeminiError(f"Gemini is busy right now, please try again in a minute. ({detail})")
 
 
 # ---------------- Prompts (same wording as the Streamlit app) ---------------- #
